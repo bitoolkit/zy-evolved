@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         延河课堂优化：待办显示课程名 · 隐藏课程 · 修正返回链接 · 移动端按钮
 // @namespace    https://zy-eclass.bit.edu.cn/
-// @version      1.2.1
-// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题。想看被隐藏的课程时，在脚本管理器里禁用本脚本即可。
+// @version      1.3.0
+// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题。
 // @match        https://zy-eclass.bit.edu.cn/*
 // @run-at       document-start
 // @grant        none
@@ -22,8 +22,9 @@
       enabled: true,
       // 课程名称包含以下任一关键字即隐藏（区分大小写，按需修改）
       hideKeywords: ['大学物理实验'],
-      // 列表顶部的提示文案，{n} = 隐藏数量，{keywords} = 关键字
+      // 列表顶部的提示文案，{n} = 课程数量，{keywords} = 关键字
       notice: '已隐藏 {n} 门「{keywords}」课程',
+      noticeRevealed: '已显示 {n} 门「{keywords}」课程',
     },
     // 课程页（章节/作业等子页面）左上角的「返回」：
     // 站点模板把它的地址硬编码成了站外的 AI 工作台，这里改回课程列表
@@ -84,6 +85,10 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
   display: none !important;
 }
 .zy-hidden-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 15px;
   padding: 8px 12px;
   border: 1px dashed #cbd5e1;
@@ -92,6 +97,26 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
   color: #64748b;
   font-size: 13px;
   line-height: 1.5;
+}
+.zy-toggle-hidden {
+  flex: 0 0 auto;
+  padding: 2px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background-color: #fff;
+  color: #2b6cb0;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.zy-toggle-hidden:hover {
+  border-color: #93c5fd;
+  background-color: #eff6ff;
+}
+.zy-toggle-hidden:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
 }
 /* 移动端弹窗：把浮层限制在“可视区”而不是 layout viewport，
    并让主体区滚动、底部按钮常驻可见 */
@@ -222,29 +247,73 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
     return CONFIG.courses.hideKeywords.some((keyword) => keyword && name.includes(keyword));
   }
 
+  // 仅在当前标签页记住「已临时取消隐藏」；关闭标签页/浏览器后回到默认隐藏。
+  // 隐私模式等场景下 sessionStorage 可能不可用，此时退化为内存状态。
+  const REVEAL_KEY = 'zy-eclass-enhancer:showHiddenCourses:v1';
+  let revealed = false;
+  try {
+    revealed = sessionStorage.getItem(REVEAL_KEY) === '1';
+  } catch (e) {
+    revealed = false;
+  }
+
+  function setRevealed(value) {
+    revealed = value;
+    try {
+      sessionStorage.setItem(REVEAL_KEY, value ? '1' : '0');
+    } catch (e) {
+      // 存不了就只在内存里生效
+    }
+  }
+
+  function hiddenNoticeText(count) {
+    const template = revealed ? CONFIG.courses.noticeRevealed : CONFIG.courses.notice;
+    return template
+      .replace('{n}', String(count))
+      .replace('{keywords}', CONFIG.courses.hideKeywords.join('、'));
+  }
+
   function updateHiddenNotice(host, hiddenCount) {
     const container = host.parentElement;
     let notice = document.querySelector('.zy-hidden-notice');
 
-    if (hiddenCount <= 0) {
+    if (!container || hiddenCount <= 0) {
       if (notice) notice.remove();
       return;
     }
 
-    const text = CONFIG.courses.notice
-      .replace('{n}', String(hiddenCount))
-      .replace('{keywords}', CONFIG.courses.hideKeywords.join('、'));
-
     if (!notice) {
       notice = document.createElement('div');
       notice.className = 'zy-hidden-notice';
-      container.insertBefore(notice, host);
-    } else if (notice.parentElement !== container) {
-      container.insertBefore(notice, host);
+      const text = document.createElement('span');
+      text.className = 'zy-hidden-text';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'zy-toggle-hidden';
+      notice.appendChild(text);
+      notice.appendChild(button);
     }
-    if (notice.textContent !== text) notice.textContent = text;
+    if (notice.parentElement !== container) container.insertBefore(notice, host);
 
-    const tip = '仅统计当前页；如需查看这些课程，请在脚本管理器中禁用本脚本';
+    // 只更新文本/按钮，不整块替换节点，避免按钮失焦
+    const text = notice.querySelector('.zy-hidden-text');
+    const button = notice.querySelector('.zy-toggle-hidden');
+    const noticeText = hiddenNoticeText(hiddenCount);
+    if (text && text.textContent !== noticeText) text.textContent = noticeText;
+
+    if (button) {
+      const label = revealed ? '隐藏' : '显示';
+      if (button.textContent !== label) button.textContent = label;
+      button.setAttribute('aria-expanded', revealed ? 'true' : 'false');
+      button.setAttribute(
+        'aria-label',
+        revealed ? '重新隐藏这些课程' : '临时显示这些被隐藏的课程'
+      );
+    }
+
+    const tip = revealed
+      ? '仅当前标签页有效，关闭浏览器后会自动恢复隐藏'
+      : '点击「显示」可临时查看；仅当前标签页有效，关闭浏览器后自动恢复隐藏';
     if (notice.title !== tip) notice.title = tip;
   }
 
@@ -260,12 +329,22 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
     let hiddenCount = 0;
 
     host.querySelectorAll('li.course').forEach((item) => {
-      const hidden = isHiddenKeywordCourse(courseNameOf(item));
-      if (hidden) hiddenCount++;
-      setClass(item, 'zy-course-hidden', hidden);
+      const matched = isHiddenKeywordCourse(courseNameOf(item));
+      if (matched) hiddenCount++;
+      setClass(item, 'zy-course-hidden', matched && !revealed);
     });
 
     updateHiddenNotice(host, hiddenCount);
+  }
+
+  // 用事件委托，提示条被 Angular 重建时无需重新绑定
+  function onCourseToggleClick(event) {
+    const target = event.target instanceof Element ? event.target.closest('.zy-toggle-hidden') : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setRevealed(!revealed);
+    applyAll();
   }
 
   /* ===================== 3. 课程页「返回」链接 ===================== */
@@ -394,6 +473,10 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
   if (window.visualViewport) {
     // 手机浏览器地址栏收起/展开时可视高度会变化
     window.visualViewport.addEventListener('resize', scheduleApply);
+  }
+  if (CONFIG.courses.enabled) {
+    // 捕获阶段拦截，避免站点自己的点击处理也响应
+    document.addEventListener('click', onCourseToggleClick, true);
   }
 
   applyAll();
