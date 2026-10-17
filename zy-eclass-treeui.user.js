@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         延河课堂 课程树状导航
 // @namespace    zy-eclass-treeui
-// @version      0.4.1
+// @version      0.5.0
 // @description  Moodle 风格树状导航（魂兮归来！）
 // @author       digua
 // @match        https://zy-eclass.bit.edu.cn/course/*
@@ -17,6 +17,8 @@
     // body 最小宽度 1080，再窄就改成浮层覆盖，避免把页面撑出横向滚动条
     pushBreakpoint: 1080 + 272 + 16,
     cacheTtl: 5 * 60 * 1000,
+    // 完成度变化快，单独用短缓存，避免提交作业后树里还显示旧状态
+    completionTtl: 60 * 1000,
     interactionLimit: 30,
     // true：课件/作业/测试 既出现在章节树里，也作为独立分组列出（与顶部 tab 一一对应）
     // false：只出现在章节树里，未挂章节的才用分组兜底
@@ -135,6 +137,40 @@
     }
   }
 
+  const COMPLETE_KEY = `zy-tree:complete:${courseId}`;
+
+  // 站点自己的学习进度接口；completed 下按活动类型分组，不能把两类 ID 混在一起
+  async function loadCompleteness(force = false) {
+    let cached = null;
+    try {
+      cached = JSON.parse(sessionStorage.getItem(COMPLETE_KEY) || 'null');
+    } catch (e) {
+      /* ignore */
+    }
+    if (!force && cached && Date.now() - cached.at < CONFIG.completionTtl) return cached.data;
+
+    const res = await safeApi(`/api/course/${courseId}/my-completeness`);
+    if (!res) return cached ? cached.data : null;
+
+    const completed = res.completed_result?.completed || {};
+    const data = {
+      learning_activity: completed.learning_activity || [],
+      exam_activity: completed.exam_activity || [],
+    };
+    try {
+      sessionStorage.setItem(COMPLETE_KEY, JSON.stringify({ at: Date.now(), data }));
+    } catch (e) {
+      /* ignore quota errors */
+    }
+    return data;
+  }
+
+  const completenessKey = (data) => {
+    if (!data) return '';
+    const norm = (list) => (list || []).map(Number).sort((a, b) => a - b).join(',');
+    return `${norm(data.learning_activity)}|${norm(data.exam_activity)}`;
+  };
+
   async function loadExtras() {
     const [bulletins, interactions, groupSets, corrections, notes, forums, questionnaires] =
       await Promise.all([
@@ -184,11 +220,20 @@
 
   const COURSEWARE_TYPES = new Set(['material', 'page', 'online_video', 'slide', 'web_link']);
 
-  function buildModel(data, extras) {
+  function buildModel(data, extras, completeness) {
+    const doneSets = {
+      learning_activity: new Set((completeness?.learning_activity || []).map(Number)),
+      exam_activity: new Set((completeness?.exam_activity || []).map(Number)),
+    };
+    const isDone = (item) =>
+      item.kind === 'exam'
+        ? doneSets.exam_activity.has(Number(item.id))
+        : item.type === 'homework' && doneSets.learning_activity.has(Number(item.id));
+
     const items = [
       ...data.activities.map((a) => ({ ...a, kind: 'activity' })),
       ...data.exams.map((a) => ({ ...a, kind: 'exam' })),
-    ];
+    ].map((item) => ({ ...item, done: isDone(item) }));
 
     const syllabusItems = new Map();
     const moduleItems = new Map();
@@ -404,6 +449,7 @@
       icon: info.icon,
       url: activityUrl(item),
       activityId: item.id,
+      done: item.done,
     };
   }
 
@@ -480,6 +526,7 @@
 
     if (!hasChildren && node.url) row.href = node.url;
     if (!hasChildren && !node.url) row.classList.add('zy-tree-static');
+    if (node.done) row.classList.add('zy-tree-done');
 
     const caret = el('span', 'zy-tree-caret', hasChildren ? (isCollapsed(node) ? '▸' : '▾') : '');
     row.appendChild(caret);
@@ -742,13 +789,49 @@
 
   // ---------------------------------------------------------------- boot
 
+  let courseData = null;
+  let completenessData = null;
+  let completenessAttemptAt = 0;
+  let completenessPromise = null;
+
+  // 切回列表或页面重新可见时主动刷新，避免刚交完作业树里还是旧状态
+  async function refreshCompleteness(force = false) {
+    if (completenessPromise) return completenessPromise;
+    const now = Date.now();
+    if (now - completenessAttemptAt < 10 * 1000) return false;
+    completenessAttemptAt = now;
+
+    completenessPromise = loadCompleteness(force)
+      .then((next) => {
+        if (!next || !courseData) return false;
+        if (completenessKey(next) === completenessKey(completenessData)) {
+          completenessData = next;
+          return false;
+        }
+        completenessData = next;
+        model = buildModel(courseData, courseData.extras, completenessData);
+        expandPathToCurrent();
+        renderTree();
+        requestAnimationFrame(scrollToCurrent);
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        completenessPromise = null;
+      });
+    return completenessPromise;
+  }
+
   async function init() {
     mount();
     handleDeepLinks();
 
     try {
-      const data = await loadData();
-      model = buildModel(data, data.extras);
+      const [data, completeness] = await Promise.all([loadData(), loadCompleteness()]);
+      courseData = data;
+      completenessData = completeness;
+      completenessAttemptAt = Date.now();
+      model = buildModel(data, data.extras, completeness);
       expandPathToCurrent();
       renderTree();
 
@@ -756,7 +839,7 @@
         const extras = await loadExtras();
         data.extras = extras;
         saveCache(data);
-        model = buildModel(data, extras);
+        model = buildModel(data, extras, completenessData);
         expandPathToCurrent();
         renderTree();
       }
@@ -768,13 +851,20 @@
 
     window.addEventListener('hashchange', () => {
       const id = currentActivity();
-      if (id === currentActivityId) return;
+      const changed = id !== currentActivityId;
       currentActivityId = id;
-      if (!model) return;
-      expandPathToCurrent();
-      renderTree();
-      requestAnimationFrame(scrollToCurrent);
+      if (changed && model) {
+        expandPathToCurrent();
+        renderTree();
+        requestAnimationFrame(scrollToCurrent);
+      }
+      refreshCompleteness(true);
     });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refreshCompleteness(true);
+    });
+    window.addEventListener('focus', () => refreshCompleteness(true));
 
     let resizeTimer = 0;
     const relayout = () => {
@@ -848,6 +938,14 @@ html.zy-tree-push body { padding-left: var(--zy-tree-w) !important; }
 }
 #zy-tree a.zy-tree-row:hover { background: #eef2f7; text-decoration: none; }
 #zy-tree div.zy-tree-row:hover { background: #eef2f7; }
+#zy-tree .zy-tree-row.zy-tree-done:not(.zy-tree-cur) {
+  color: #1a7f37; background: rgba(45, 164, 78, .08);
+}
+#zy-tree a.zy-tree-row.zy-tree-done:not(.zy-tree-cur):hover,
+#zy-tree div.zy-tree-row.zy-tree-done:not(.zy-tree-cur):hover {
+  background: rgba(45, 164, 78, .14);
+}
+#zy-tree .zy-tree-row.zy-tree-done:not(.zy-tree-cur) .zy-tree-icon { opacity: 1; }
 #zy-tree .zy-tree-row.zy-tree-cur { background: #e7effd; color: #1a56db; font-weight: 600; }
 #zy-tree .zy-tree-row.zy-tree-cur-group { background: #f2f6fc; }
 #zy-tree .zy-tree-row.zy-tree-empty { opacity: .55; }
@@ -875,19 +973,8 @@ body > .zy-tree-fab {
 }
 #zy-tree.zy-tree-hidden ~ .zy-tree-fab { display: block; }
 
-@media (prefers-color-scheme: dark) {
-  #zy-tree { background: #161b22; color: #d7dde5; border-right-color: #262d36; }
-  #zy-tree .zy-tree-head { border-bottom-color: #262d36; }
-  #zy-tree .zy-tree-collapse { background: #21262d; border-color: #30363d; color: #9aa4b2; }
-  #zy-tree .zy-tree-row { color: #d7dde5; }
-  #zy-tree a.zy-tree-row:hover, #zy-tree div.zy-tree-row:hover { background: #21262d; }
-  #zy-tree .zy-tree-row.zy-tree-cur { background: #1c2c4d; color: #8ab4ff; }
-  #zy-tree .zy-tree-row.zy-tree-cur-group { background: #1b222c; }
-  #zy-tree .zy-tree-course-name { color: #e6edf3; }
-  #zy-tree .zy-tree-back { color: #9aa4b2; }
-  #zy-tree .zy-tree-count { background: #21262d; color: #9aa4b2; }
-  body > .zy-tree-fab { background: #21262d; border-color: #30363d; color: #8ab4ff; }
-}
+/* 站点本身没有全局深色模式；不要用 prefers-color-scheme，否则树会和页面脱节。
+   需要深色阅读的用户可交给 Dark Reader 等浏览器扩展。 */
 
 .zy-tree-flash { animation: zy-tree-flash 2.2s ease; }
 @keyframes zy-tree-flash {
