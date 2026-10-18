@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         延河课堂优化：待办显示课程名 · 隐藏课程 · 修正返回链接 · 移动端按钮
 // @namespace    https://zy-eclass.bit.edu.cn/
-// @version      1.3.0
+// @version      1.3.1
 // @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题。
 // @match        https://zy-eclass.bit.edu.cn/*
 // @run-at       document-start
@@ -118,28 +118,21 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
   outline: 2px solid #93c5fd;
   outline-offset: 1px;
 }
-/* 移动端弹窗：把浮层限制在“可视区”而不是 layout viewport，
-   并让主体区滚动、底部按钮常驻可见 */
+/* 移动端弹窗：只把外层浮层限制在“可视区”并允许滚动。
+   不要改 .popup-content / .main-area 的高度和宽度：站点内部大量使用
+   height: calc(100% - Npx) 的百分比布局（如附件选择、文件列表），
+   一旦把父级高度改成 auto，这些区域会塌缩成 0 高，上传框等控件就“消失”了。 */
 .zy-mobile-popup.popup-area {
   width: var(--zy-vw) !important;
   height: var(--zy-vh) !important;
   left: var(--zy-vx, 0px) !important;
   top: var(--zy-vy, 0px) !important;
   overflow: auto !important;
+  -webkit-overflow-scrolling: touch;
 }
+/* 站点用内联 margin-top 按 layout viewport 垂直居中，这里改为贴近可视区顶部 */
 .zy-mobile-popup > .popup-content {
-  box-sizing: border-box !important;
-  display: flex !important;
-  flex-direction: column !important;
-  height: auto !important;
-  max-height: calc(var(--zy-vh) - 16px) !important;
-  min-height: 0 !important;
   margin: 8px auto !important;
-}
-.zy-mobile-popup > .popup-content > .popup-header,
-.zy-mobile-popup > .popup-content > .popup-footer {
-  flex: 0 0 auto !important;
-  position: relative;
 }
 /* 弹窗比屏幕宽时（如附件选择 900px），底部按钮组按可视宽度排布并拉长，
    这样不用横向拖动就能点到 */
@@ -162,13 +155,11 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
   max-width: 220px !important;
   margin: 0 !important;
 }
-.zy-mobile-popup > .popup-content > .main-area {
-  flex: 1 1 auto !important;
-  min-height: 0 !important;
-  height: auto !important;
-  max-height: none !important;
-  overflow-y: auto !important;
-  -webkit-overflow-scrolling: touch;
+/* 本地上传页只有一个居中的上传框，收窄到可视宽度即可；
+   个人资源库等文件列表保持原宽度，避免表格列被压乱 */
+.zy-mobile-popup .select-local-content {
+  width: var(--zy-vw) !important;
+  box-sizing: border-box !important;
 }
 `;
 
