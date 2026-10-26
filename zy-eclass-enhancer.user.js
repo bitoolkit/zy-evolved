@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         延河课堂优化：待办显示课程名 · 隐藏课程 · 修正返回链接 · 移动端按钮
 // @namespace    https://zy-eclass.bit.edu.cn/
-// @version      1.3.1
-// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题。
+// @version      1.3.2
+// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题；本地上传后自动刷新个人资源库。
 // @match        https://zy-eclass.bit.edu.cn/*
 // @run-at       document-start
 // @grant        none
@@ -39,6 +39,12 @@
       enabled: true,
       // 可视宽度不超过该值时启用（手机/窄屏）
       maxWidth: 820,
+    },
+    // 附件选择弹窗：本地上传完成后，服务端资源列表可能还没收录新文件，
+    // 导致「个人资源库」里看不到它，需要来回切 tab 才会出现。
+    // 这里在上传完成后按需重试刷新资源列表。
+    resourceLibrary: {
+      enabled: true,
     },
   };
   /* =================================================================== */
@@ -406,6 +412,135 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
     });
   }
 
+  /* ===================== 5. 本地上传后刷新个人资源库 ===================== */
+
+  // 站点把「正在上传」的临时项插进列表（progress < 99），上传完成后再从服务端
+  // 重新取列表；此时服务端可能还没收录这个文件，于是新文件从「个人资源库」消失，
+  // 要来回切 tab 等它同步好才会出现。这里在检测到上传完成后按需重试刷新。
+  const FILE_SELECT_SEL = '#file-select';
+  const RESOURCE_UPLOAD_TTL = 2 * 60 * 1000;
+  const RESOURCE_REFRESH_DELAYS = [700, 1600, 3200, 6000];
+
+  const resourceState = {
+    scope: null,
+    pending: new Map(), // 文件名 -> 上传完成时间
+    timer: 0,
+    attempt: 0,
+  };
+
+  function openFileSelect() {
+    const popup = document.querySelector(FILE_SELECT_SEL);
+    return popup && popup.classList.contains('open') ? popup : null;
+  }
+
+  function fileSelectScope(popup) {
+    const node = popup.querySelector('.popup-content') || popup;
+    const scope = scopeOf(node);
+    return scope && scope.model ? scope : null;
+  }
+
+  // 只有「个人资源库」真正显示出来时才做判断：上传成功后站点会把 model.tab
+  // 提前设成 repository，但界面上还停在「本地上传」
+  function showingRepository(popup) {
+    const active = popup.querySelector('.tabs .tab-title a.active');
+    const click = active && active.getAttribute('ng-click');
+    return !!click && click.indexOf("changeTab('repository')") !== -1;
+  }
+
+  function repositoryHas(scope, names) {
+    const list = (scope.model.pagination && scope.model.pagination.currentList) || [];
+    const present = new Set();
+    for (const item of list) {
+      // 带 progress 的是站点塞进来的本地上传项（含上传中），不代表服务端已有该文件
+      if (item.progress != null) continue;
+      if (item.name) present.add(String(item.name));
+    }
+    for (const name of names) if (!present.has(name)) return false;
+    return true;
+  }
+
+  function bindResourceRefresh(scope) {
+    if (resourceState.scope === scope) return;
+    resourceState.scope = scope;
+    resourceState.pending.clear();
+    resourceState.attempt = 0;
+
+    const remember = (item) => {
+      // 文件夹里的文件不单独检查：根目录里出现的是文件夹本身（由 addFolder 记录）
+      if (!item || !item.name || item.isFolderFile || !openFileSelect()) return;
+      resourceState.pending.set(String(item.name), Date.now());
+      resourceState.attempt = 0;
+      scheduleResourceCheck();
+    };
+
+    scope.$on('fileUploadSuccess', (event, file) => remember(file));
+    scope.$on('addFolder', (event, folder) => remember(folder));
+  }
+
+  function scheduleResourceCheck(delay = 1000) {
+    if (resourceState.timer) return;
+    resourceState.timer = setTimeout(checkResourceRefresh, delay);
+  }
+
+  function checkResourceRefresh() {
+    resourceState.timer = 0;
+
+    const popup = openFileSelect();
+    if (!popup) return;
+    const scope = fileSelectScope(popup);
+    if (!scope || resourceState.scope !== scope) return;
+
+    const model = scope.model;
+    const now = Date.now();
+    for (const [name, at] of resourceState.pending) {
+      if (now - at > RESOURCE_UPLOAD_TTL) resourceState.pending.delete(name);
+    }
+    if (!resourceState.pending.size) return;
+
+    // 新上传的文件只会出现在资源库根目录的第一页，且不带筛选/搜索条件
+    if (
+      model.tab !== 'repository' ||
+      (model.path && model.path.length) ||
+      model.searching ||
+      (model.fileType && model.fileType !== 'all') ||
+      !showingRepository(popup)
+    ) {
+      return;
+    }
+
+    if (repositoryHas(scope, resourceState.pending.keys())) {
+      resourceState.pending.clear();
+      resourceState.attempt = 0;
+      return;
+    }
+    if (resourceState.attempt >= RESOURCE_REFRESH_DELAYS.length) return;
+
+    const delay = RESOURCE_REFRESH_DELAYS[resourceState.attempt++];
+    try {
+      // 走和站点一样的取数方法，但不弹加载遮罩、也不重置分页/筛选
+      const noop = (window.angular && window.angular.noop) || function () {};
+      scope.$evalAsync(() => model.changePage(1, noop));
+    } catch (e) {
+      console.error('[zy-eclass-enhancer] 刷新个人资源库失败:', e);
+      return;
+    }
+    resourceState.timer = setTimeout(checkResourceRefresh, delay);
+  }
+
+  function enhanceResourceLibrary() {
+    const popup = openFileSelect();
+    if (!popup) return;
+    const scope = fileSelectScope(popup);
+    if (!scope) return;
+
+    bindResourceRefresh(scope);
+    // 用户切到「个人资源库」（tab 的 class 变化会触发本轮 applyAll）时，
+    // 先等站点自己的请求回来，再判断新文件是否缺失
+    if (resourceState.pending.size && showingRepository(popup)) {
+      scheduleResourceCheck(1200);
+    }
+  }
+
   /* ============================== 调度 ============================== */
 
   function applyAll() {
@@ -436,6 +571,13 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
         enhanceMobilePopups();
       } catch (e) {
         console.error('[zy-eclass-enhancer] 移动端弹窗处理失败:', e);
+      }
+    }
+    if (CONFIG.resourceLibrary.enabled) {
+      try {
+        enhanceResourceLibrary();
+      } catch (e) {
+        console.error('[zy-eclass-enhancer] 个人资源库处理失败:', e);
       }
     }
   }
