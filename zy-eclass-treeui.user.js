@@ -3,7 +3,6 @@
 // @namespace    zy-eclass-treeui
 // @version      0.5.0
 // @description  Moodle 风格树状导航（魂兮归来！）
-// @author       digua
 // @match        https://zy-eclass.bit.edu.cn/course/*
 // @run-at       document-idle
 // @grant        none

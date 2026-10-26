@@ -1,0 +1,340 @@
+// ==UserScript==
+// @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 
+// @namespace    aita-yanhekt-enhancer
+// @version      1.0.0
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题。
+// @match        https://aita.yanhekt.cn/personal/*
+// @run-at       document-idle
+// @grant        none
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const CONFIG = {
+    // 我的课程：隐藏指定关键字课程
+    hide: {
+      enabled: true,
+      // 课程名包含任一关键字即隐藏（"大学物理实验"/"大学物理实验Ⅰ"/"大学物理实验 Ⅱ" 都会命中）
+      keywords: ['大学物理实验'],
+      // 在「全部课程（N）」旁边显示隐藏数量，并提供临时「显示」按钮
+      notice: true,
+      // 整页课程都被隐藏时（本站前几页全是实验课）自动跳到下一个有内容的页
+      autoSkipEmptyPage: true,
+      maxAutoSkip: 10,
+    },
+    // 我的课程：窄屏布局修复
+    mobile: {
+      enabled: true,
+      // 站点 Element UI 的 xs 断点
+      breakpoint: 767,
+      // 封面在手机上的高度
+      coverHeight: 150,
+    },
+  };
+
+  const HIDE_CLASS = 'zy-aita-hidden';
+  const REVEAL_KEY = 'zy-aita:reveal-hidden';
+
+  // ---------------------------------------------------------------- utils
+
+  let revealed = false;
+  try {
+    revealed = sessionStorage.getItem(REVEAL_KEY) === '1';
+  } catch (e) {
+    revealed = false;
+  }
+
+  function setRevealed(value) {
+    revealed = value;
+    try {
+      sessionStorage.setItem(REVEAL_KEY, value ? '1' : '0');
+    } catch (e) {
+      /* 存不了就只在内存里生效 */
+    }
+  }
+
+  function injectStyle() {
+    if (document.getElementById('zy-aita-style')) return;
+    const style = document.createElement('style');
+    style.id = 'zy-aita-style';
+    style.textContent = `
+.${HIDE_CLASS} { display: none !important; }
+
+.zy-aita-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 12px;
+  font-size: 13px;
+  line-height: 20px;
+  color: rgba(0, 0, 0, .45);
+  vertical-align: middle;
+}
+.zy-aita-toggle {
+  padding: 0 10px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+  color: #409eff;
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.zy-aita-toggle:hover { border-color: #c6e2ff; background: #ecf5ff; }
+.zy-aita-toggle:focus-visible { outline: 2px solid #409eff; outline-offset: 1px; }
+
+@media (max-width: ${CONFIG.mobile.breakpoint}px) {
+  /* 站点把课程卡写成了「封面 300px + 描述 calc(100% - 300px)」的桌面布局，
+     窄屏下描述宽度算成负数，课程名被压成 0 宽，等于看不见。这里改成垂直排列。 */
+  .my-course-list > .courseInfo {
+    height: auto !important;
+    padding: 16px 0 !important;
+  }
+  .my-course-list > .courseInfo > .courseLeft {
+    width: 100% !important;
+    height: auto !important;
+    flex-direction: column;
+  }
+  .my-course-list > .courseInfo .courseImg {
+    width: 100% !important;
+    height: ${CONFIG.mobile.coverHeight}px !important;
+    flex: 0 0 auto !important;
+  }
+  .my-course-list > .courseInfo .courseDesc {
+    width: 100% !important;
+    height: auto !important;
+    padding: 12px 0 0 !important;
+    box-sizing: border-box;
+  }
+  /* 按钮原本绝对定位在右下角，会浮在封面上 */
+  .my-course-list > .courseInfo .courseRight {
+    position: static !important;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .my-course-list > .courseInfo .courseRight > .el-button { margin: 0 !important; }
+  /* 详情点击热区原本从 left:200px 开始，窄屏下会跑到屏幕外 */
+  .my-course-list > .courseInfo .detail-tigger {
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+}`;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  // ---------------------------------------------------------------- model
+
+  function enabled() {
+    return CONFIG.hide.enabled || CONFIG.mobile.enabled;
+  }
+
+  function courseCardTitle(card) {
+    const label = card.querySelector('.course-title .course-label');
+    if (label) return label.textContent.trim();
+    const title = card.querySelector('.course-title');
+    return title ? title.textContent.trim() : '';
+  }
+
+  function isHiddenCourse(card) {
+    const name = courseCardTitle(card);
+    return !!name && CONFIG.hide.keywords.some((k) => name.includes(k));
+  }
+
+  function listCards(list) {
+    if (!list) return [];
+    return [...list.querySelectorAll(':scope > .courseInfo')];
+  }
+
+  function applyHideToCards(cards) {
+    let hidden = 0;
+    for (const card of cards) {
+      const matched = isHiddenCourse(card);
+      if (matched) hidden++;
+      const on = matched && !revealed;
+      if (card.classList.contains(HIDE_CLASS) !== on) card.classList.toggle(HIDE_CLASS, on);
+    }
+    return hidden;
+  }
+
+  // 最近学习：隐藏命中的卡片；当整块都命中且未展开时，把标题和容器一起收起。
+  // 注意只能「单向收起」：站点在容器被隐藏后会渲染空状态，
+  // 如果此时又因为「没有卡片」把类去掉，就会和站点来回切换、导致页面闪烁。
+  const recentCollapsed = { value: false };
+
+  function setRecentCollapsed(on) {
+    const wrap = document.querySelector('.lastest-study-content');
+    if (!wrap) return;
+    const header = wrap.previousElementSibling;
+    if (header && header.classList.contains('my-course-common-header')) {
+      header.classList.toggle(HIDE_CLASS, on);
+    }
+    wrap.classList.toggle(HIDE_CLASS, on);
+    recentCollapsed.value = on;
+  }
+
+  function applyHideToRecent() {
+    const wrap = document.querySelector('.lastest-study-content');
+    if (!wrap) return 0;
+    const cards = [...wrap.querySelectorAll(':scope > .course-item-wrapper')];
+    let hidden = 0;
+    for (const card of cards) {
+      const matched = isHiddenCourse(card);
+      if (matched) hidden++;
+      const on = matched && !revealed;
+      if (card.classList.contains(HIDE_CLASS) !== on) card.classList.toggle(HIDE_CLASS, on);
+    }
+
+    if (revealed) {
+      if (recentCollapsed.value) setRecentCollapsed(false);
+    } else if (cards.length && hidden === cards.length && !recentCollapsed.value) {
+      setRecentCollapsed(true);
+    }
+    return hidden;
+  }
+
+  function findTotalHeader() {
+    return [...document.querySelectorAll('.my-course-common-header')].find((h) =>
+      h.querySelector('.el-tag--dark') && /全部课程/.test(h.textContent)
+    );
+  }
+
+  function updateNotice(hiddenCount) {
+    const header = findTotalHeader();
+    const existing = header && header.querySelector('.zy-aita-notice');
+    if (!header || !CONFIG.hide.notice || hiddenCount <= 0) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    let notice = existing;
+    if (!notice) {
+      notice = document.createElement('span');
+      notice.className = 'zy-aita-notice';
+      notice.appendChild(document.createElement('span'));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'zy-aita-toggle';
+      button.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setRevealed(!revealed);
+        applyAll();
+      });
+      notice.appendChild(button);
+      header.appendChild(notice);
+    }
+
+    const text = notice.firstElementChild;
+    const label = revealed ? `已显示 ${hiddenCount} 门` : `已隐藏 ${hiddenCount} 门`;
+    if (text.textContent !== label) text.textContent = label;
+
+    const button = notice.querySelector('.zy-aita-toggle');
+    const action = revealed ? '隐藏' : '显示';
+    if (button.textContent !== action) button.textContent = action;
+    button.setAttribute('aria-pressed', revealed ? 'true' : 'false');
+    const tip = revealed
+      ? '重新隐藏这些课程；仅当前标签页有效'
+      : '临时显示被隐藏的课程；仅当前标签页有效';
+    if (button.title !== tip) button.title = tip;
+  }
+
+  // --------------------------------------------------------- empty page skip
+
+  // 本站「全部课程」前几页全是大学物理实验，隐藏后整页空白，
+  // 所以要自动往后翻到第一个有内容的页。
+  // 关键：按「列表内容特征」而不是页码判断是否已经点过下一页，
+  // 否则在新一页数据回来之前就会连续点击，导致分页与实际内容错位。
+  const skipState = { count: 0, signature: '', at: 0 };
+
+  function nextPageButton() {
+    const btn = document.querySelector('.course-pagination .btn-next');
+    return btn && !btn.disabled ? btn : null;
+  }
+
+  function listSignature(cards) {
+    return cards.map((card) => (card.querySelector('.course-label') || card).textContent.trim()).join('\u00a7');
+  }
+
+  function maybeSkipEmptyPage(visibleCount, cards) {
+    if (!CONFIG.hide.autoSkipEmptyPage || revealed) return;
+    if (!cards.length || visibleCount > 0) {
+      skipState.count = 0;
+      skipState.signature = '';
+      return;
+    }
+    if (skipState.count >= CONFIG.hide.maxAutoSkip) return;
+    if (!nextPageButton()) return;
+
+    const signature = listSignature(cards);
+    const now = Date.now();
+    // 同一批内容只点一次；点击没生效时 2.5 秒后再试
+    if (signature === skipState.signature && now - skipState.at < 2500) return;
+    // 连续点击会让站点分页状态和列表数据错位，这里留出足够间隔
+    if (now - skipState.at < 1500) return;
+
+    skipState.signature = signature;
+    skipState.at = now;
+    skipState.count++;
+    setTimeout(() => {
+      nextPageButton()?.click();
+      // 换页时如果列表没有明显 DOM 变化，观察器不会触发，
+      // 这里主动补两次检查，保证能一路跳过空白页
+      setTimeout(scheduleApply, 1600);
+      setTimeout(scheduleApply, 3000);
+    }, 150);
+  }
+
+  // ---------------------------------------------------------------- apply
+
+  function applyAll() {
+    if (!enabled()) return;
+    injectStyle();
+
+    const list = document.querySelector('.my-course-list');
+    let cards = [];
+    if (CONFIG.hide.enabled) {
+      cards = listCards(list);
+      const hidden = applyHideToCards(cards);
+      applyHideToRecent();
+      updateNotice(hidden);
+    }
+
+    if (cards.length) {
+      const visible = cards.filter((c) => !c.classList.contains(HIDE_CLASS)).length;
+      maybeSkipEmptyPage(visible, cards);
+    }
+  }
+
+  let scheduled = false;
+  function scheduleApply() {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      applyAll();
+    }, 80);
+  }
+
+  new MutationObserver(scheduleApply).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+  });
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia(`(max-width: ${CONFIG.mobile.breakpoint}px)`);
+    if (mq.addEventListener) mq.addEventListener('change', scheduleApply);
+    else if (mq.addListener) mq.addListener(scheduleApply);
+  }
+  window.addEventListener('resize', scheduleApply);
+  window.addEventListener('load', scheduleApply);
+
+  applyAll();
+  setTimeout(applyAll, 300);
+  setTimeout(applyAll, 1000);
+})();
