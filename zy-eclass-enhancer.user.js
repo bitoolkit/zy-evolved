@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         延河课堂优化：待办显示课程名 · 隐藏课程 · 修正返回链接 · 移动端按钮
 // @namespace    https://zy-eclass.bit.edu.cn/
-// @version      1.3.2
-// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题；本地上传后自动刷新个人资源库。
+// @version      1.3.3
+// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题；本地上传后自动刷新个人资源库；课程封面占位图不再显示。
 // @match        https://zy-eclass.bit.edu.cn/*
 // @run-at       document-start
 // @grant        none
@@ -46,6 +46,12 @@
     resourceLibrary: {
       enabled: true,
     },
+    // 课程封面：站点用的都是同一张占位图，没有有效信息，直接去掉
+    courseCover: {
+      enabled: true,
+      // 首页右侧「最近访问」卡片里的封面也一起去掉
+      hideOnDashboard: true,
+    },
   };
   /* =================================================================== */
 
@@ -53,7 +59,31 @@
   const COURSE_LIST_SEL = 'ol.semester-list';
   const APPLY_DELAY = 120;
 
+  // 课程封面统一是一张占位图，去掉后把空间还给文字。
+  // 列表里 .course-content 原本是 float:right + width: calc(100% - 150px)，
+  // 隐藏封面后要改回整行宽度。
+  const COVER_CSS = !CONFIG.courseCover.enabled
+    ? ''
+    : `
+.user-courses .course .item .course-cover { display: none !important; }
+.user-courses .course .item .course-content {
+  width: 100% !important;
+  margin-left: 0 !important;
+  float: none !important;
+}
+${
+  CONFIG.courseCover.hideOnDashboard
+    ? `.latest-visit-course .visited-course .course-cover { display: none !important; }
+.latest-visit-course .visited-course .course-info {
+  width: 100% !important;
+  padding-left: 0 !important;
+}`
+    : ''
+}
+`;
+
   const CSS = `
+${COVER_CSS}
 .zy-course-chip {
   flex: 0 0 auto;
   max-width: 55%;

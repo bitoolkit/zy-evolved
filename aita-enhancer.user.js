@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 
 // @namespace    aita-yanhekt-enhancer
-// @version      1.0.0
-// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题。
+// @version      1.1.1
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮。
 // @match        https://aita.yanhekt.cn/personal/*
 // @run-at       document-idle
 // @grant        none
@@ -31,10 +31,46 @@
       // 封面在手机上的高度
       coverHeight: 150,
     },
+    // 课程封面：站点用的都是同一张占位图，没有有效信息，直接去掉
+    covers: {
+      enabled: true,
+    },
+    // 退选课程按钮紧挨着「开始学习」，很容易误触，直接隐藏
+    dropCourse: {
+      enabled: true,
+    },
   };
 
   const HIDE_CLASS = 'zy-aita-hidden';
+  const DROP_CLASS = 'zy-aita-drop';
   const REVEAL_KEY = 'zy-aita:reveal-hidden';
+
+  // 课程封面统一是一张占位图；去掉后把腾出的空间还给文字。
+  // 注意两种卡片的高度都是被封面撑起来的，隐藏封面时必须一起把高度收掉，
+  // 否则会留下大片空白。
+  const COVER_CSS = !CONFIG.covers.enabled
+    ? ''
+    : `
+.my-course-wrapper .cover-img,
+.my-course-wrapper .my-course-list > .courseInfo .courseImg {
+  display: none !important;
+}
+.my-course-wrapper .lastest-study-content { height: auto !important; }
+.my-course-wrapper .lastest-study-content .course-item-wrapper { height: auto !important; }
+.my-course-wrapper .lastest-study-content .course-item-wrapper .info {
+  height: auto !important;
+  min-height: 0 !important;
+}
+/* 末尾那个 300x280 的空白占位块只在有封面时才有意义 */
+.my-course-wrapper .lastest-study-content .course-item-empty { display: none !important; }
+.my-course-wrapper .my-course-list > .courseInfo { height: auto !important; }
+.my-course-wrapper .my-course-list > .courseInfo > .courseLeft { height: auto !important; }
+.my-course-wrapper .my-course-list > .courseInfo .courseDesc {
+  width: 100% !important;
+  height: auto !important;
+  padding-left: 0 !important;
+}
+`;
 
   // ---------------------------------------------------------------- utils
 
@@ -60,6 +96,7 @@
     style.id = 'zy-aita-style';
     style.textContent = `
 .${HIDE_CLASS} { display: none !important; }
+.${DROP_CLASS} { display: none !important; }
 
 .zy-aita-notice {
   display: inline-flex;
@@ -84,6 +121,8 @@
 }
 .zy-aita-toggle:hover { border-color: #c6e2ff; background: #ecf5ff; }
 .zy-aita-toggle:focus-visible { outline: 2px solid #409eff; outline-offset: 1px; }
+
+${COVER_CSS}
 
 @media (max-width: ${CONFIG.mobile.breakpoint}px) {
   /* 站点把课程卡写成了「封面 300px + 描述 calc(100% - 300px)」的桌面布局，
@@ -131,7 +170,12 @@
   // ---------------------------------------------------------------- model
 
   function enabled() {
-    return CONFIG.hide.enabled || CONFIG.mobile.enabled;
+    return (
+      CONFIG.hide.enabled ||
+      CONFIG.mobile.enabled ||
+      CONFIG.covers.enabled ||
+      CONFIG.dropCourse.enabled
+    );
   }
 
   function courseCardTitle(card) {
@@ -290,11 +334,23 @@
     }, 150);
   }
 
+  // 退选课程紧挨着「开始学习」，很容易点错，直接隐藏。
+  // 按文字判断而不是按位置/样式，避免站点调整按钮顺序后误伤「开始学习」。
+  function applyDropCourseGuard() {
+    if (!CONFIG.dropCourse.enabled) return;
+    for (const btn of document.querySelectorAll('.my-course-wrapper .courseRight > .el-button')) {
+      const off = btn.textContent.replace(/\s+/g, '') === '退选课程';
+      if (btn.classList.contains(DROP_CLASS) !== off) btn.classList.toggle(DROP_CLASS, off);
+    }
+  }
+
   // ---------------------------------------------------------------- apply
 
   function applyAll() {
     if (!enabled()) return;
     injectStyle();
+
+    applyDropCourseGuard();
 
     const list = document.querySelector('.my-course-list');
     let cards = [];
