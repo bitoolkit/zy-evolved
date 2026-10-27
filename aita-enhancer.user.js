@@ -1,9 +1,10 @@
 // ==UserScript==
-// @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 
+// @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 · 自动点击登录
 // @namespace    aita-yanhekt-enhancer
-// @version      1.1.1
-// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮。
+// @version      1.2.0
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录。
 // @match        https://aita.yanhekt.cn/personal/*
+// @match        https://aita.yanhekt.cn/yjlogin/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -39,7 +40,136 @@
     dropCourse: {
       enabled: true,
     },
+    // 登录页：自动选择学校并点击登录，省掉每次两道手工操作
+    autoLogin: {
+      enabled: true,
+      // 要自动选择的学校（只认这一所，其它学校保持原样）
+      school: '北京理工大学',
+      // 学校列表接口还没回来时站点会用这个短名兜底
+      schoolAliases: ['北京理工'],
+      // 选中学校后等 React 重渲染再点登录的间隔
+      submitDelay: 250,
+      // 点过登录后短时间内不再重复（防止 CAS 回跳导致死循环）
+      guardMs: 10 * 1000,
+    },
   };
+
+  /* ===================== 0. 登录页：自动选校 + 登录 ===================== */
+
+  // 从「首页 / 教学空间 / 学习空间」等入口进来时，站点总会先跳到一个登录页，
+  // 要求手工选学校再点登录（本校走 CAS 单点，选完学校登录按钮就不再要账号密码）。
+  // 这里直接把这步代劳。
+  const LOGIN_GUARD_KEY = 'zy-aita:auto-login';
+
+  function loginGuardState() {
+    try {
+      return JSON.parse(sessionStorage.getItem(LOGIN_GUARD_KEY) || 'null') || { at: 0, count: 0, win: 0 };
+    } catch (e) {
+      return { at: 0, count: 0, win: 0 };
+    }
+  }
+
+  function loginBlocked() {
+    const g = loginGuardState();
+    const now = Date.now();
+    // 刚点过：防止 CAS 往返时立刻重复提交
+    if (now - g.at < CONFIG.autoLogin.guardMs) return true;
+    // 一分钟内已经自动提交过两次：多半是认证失败在来回跳，交回用户处理
+    if (now - g.win < 60 * 1000 && g.count >= 2) return true;
+    return false;
+  }
+
+  function markLoginSubmitted() {
+    const g = loginGuardState();
+    const now = Date.now();
+    const sameWindow = now - g.win < 60 * 1000;
+    const next = {
+      at: now,
+      win: sameWindow ? g.win : now,
+      count: sameWindow ? g.count + 1 : 1,
+    };
+    try {
+      sessionStorage.setItem(LOGIN_GUARD_KEY, JSON.stringify(next));
+    } catch (e) {
+      /* 存不了就只在内存里生效 */
+    }
+  }
+
+  function schoolOption() {
+    const options = [...document.querySelectorAll('.custom-select-option')];
+    const names = [CONFIG.autoLogin.school, ...CONFIG.autoLogin.schoolAliases];
+    for (const name of names) {
+      // 必须完全相等：列表里还有「北京理工大学研究生院」这种相近项
+      const hit = options.find((o) => o.textContent.trim() === name);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function selectedSchool() {
+    const label = document.querySelector('.custom-select-trigger .selected');
+    return label ? label.textContent.trim() : '';
+  }
+
+  function loginForm() {
+    return document.querySelector('.component-form');
+  }
+
+  function submitLogin(form) {
+    // 本校是 CAS 单点，选完学校后表单里只剩一个「登录」按钮。
+    // 如果还留着账号/密码输入框（说明是别的学校或列表 id 变了），
+    // 就不要替用户提交空表单。
+    if (form.querySelector('input[name="account"], input[name="password"]')) return false;
+    const button = [...form.querySelectorAll('button')].find((b) => b.textContent.trim() === '登录');
+    if (!button || button.disabled) return false;
+    markLoginSubmitted();
+    button.click();
+    return true;
+  }
+
+  function submitWhenReady(attempt = 0) {
+    const form = loginForm();
+    if (form && submitLogin(form)) return;
+    if (attempt >= 6) return;
+    setTimeout(() => submitWhenReady(attempt + 1), 200);
+  }
+
+  function tryAutoLogin() {
+    if (!CONFIG.autoLogin.enabled || loginBlocked()) return true;
+
+    const form = loginForm();
+    if (!form) return false;
+
+    if (!selectedSchool()) {
+      const option = schoolOption();
+      if (!option) return false;
+      option.click();
+      // 选校后表单会重渲染，稍等再点登录
+      setTimeout(() => submitWhenReady(), CONFIG.autoLogin.submitDelay);
+      return true;
+    }
+
+    // 已经选中了别的学校：不要替用户做决定
+    if (selectedSchool() !== CONFIG.autoLogin.school) return true;
+
+    submitWhenReady();
+    return true;
+  }
+
+  function initAutoLogin() {
+    if (tryAutoLogin()) return;
+    // 学校列表是异步拉的，DOM 变化后再试
+    const observer = new MutationObserver(() => {
+      if (tryAutoLogin()) observer.disconnect();
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    setTimeout(() => observer.disconnect(), 15000);
+  }
+
+  if (/^\/yjlogin\//.test(location.pathname)) {
+    initAutoLogin();
+    return;
+  }
 
   const HIDE_CLASS = 'zy-aita-hidden';
   const DROP_CLASS = 'zy-aita-drop';
