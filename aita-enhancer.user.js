@@ -1,12 +1,9 @@
 // ==UserScript==
 // @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 · 自动点击登录
 // @namespace    aita-yanhekt-enhancer
-// @version      1.3.0
-// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录；学习空间「最近学习 · 查看更多」直接打开全部课程；修复手机端课程列表只占半屏。
-// @match        https://aita.yanhekt.cn/personal/*
-// @match        https://aita.yanhekt.cn/yjlogin/*
-// @match        https://aita.yanhekt.cn/workbenchAi*
-// @match        https://aita.yanhekt.cn/education/*
+// @version      1.4.0
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录；学习空间「最近学习 · 查看更多」直接打开全部课程；修复手机端课程列表只占半屏；去掉侧边栏无用的「锁」并把折叠按钮做成整条底栏。
+// @match        https://aita.yanhekt.cn/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -72,10 +69,49 @@
   height: calc(var(--zy-aita-vh, 100%) - 60px) !important;
   min-height: 0 !important;
 }
-.layoutContent > article > .el-aside { height: 100% !important; }
 .mainView,
 .mainViewContainer { height: 100% !important; min-height: 0 !important; }
-#inlineFrameExample { display: block !important; height: 100% !important; }`;
+#inlineFrameExample { display: block !important; height: 100% !important; }
+
+/* 侧边栏：撑满整栏高度，内部改为纵向流式，让折叠按钮紧跟菜单。
+   站点原本用 #firstMenu{height:calc(100% - 50px)} 把菜单撑满整栏，
+   整栏被拉高后菜单和折叠按钮之间会空出上千像素，按钮被推到页面最底部。 */
+.layoutContent > article > .el-aside {
+  height: 100% !important;
+  position: relative !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+#firstMenu {
+  height: auto !important;
+  flex: 0 1 auto !important;
+  min-height: 0 !important;
+}
+
+/* 底栏：右侧那个「锁」点了会把折叠功能锁死（lockAside 之后 setAsideFold 直接 return），
+   留着只有误触风险，去掉；折叠箭头则铺满整条底栏，手机上点哪儿都能折叠。 */
+.asideCollapse .lock { display: none !important; }
+.asideCollapse {
+  position: relative !important;
+  top: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  right: auto !important;
+  width: 100% !important;
+  flex: 0 0 auto !important;
+  box-sizing: border-box !important;
+  padding: 0 !important;
+  justify-content: center !important;
+}
+.asideCollapse .fold {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, .06);
+}`;
     (document.head || document.documentElement).appendChild(style);
 
     const sync = () => {

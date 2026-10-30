@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         延河课堂 课程树状导航
+// @name         新乐学 课程树状导航
 // @namespace    zy-eclass-treeui
 // @version      0.5.0
 // @description  Moodle 风格树状导航（魂兮归来！）
