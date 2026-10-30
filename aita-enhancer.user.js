@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 · 自动点击登录
 // @namespace    aita-yanhekt-enhancer
-// @version      1.2.0
-// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录。
+// @version      1.3.0
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录；学习空间「最近学习 · 查看更多」直接打开全部课程；修复手机端课程列表只占半屏。
 // @match        https://aita.yanhekt.cn/personal/*
 // @match        https://aita.yanhekt.cn/yjlogin/*
+// @match        https://aita.yanhekt.cn/workbenchAi*
+// @match        https://aita.yanhekt.cn/education/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
@@ -53,6 +55,105 @@
       guardMs: 10 * 1000,
     },
   };
+
+  /* ============ 0. 教育外壳：手机上右侧内容区铺满可视高度 ============ */
+
+  // 外壳布局：html/body/#app/.layoutContent 一路 height:100%，article 再
+  // calc(100% - 60px) 让出顶部导航。它的内容宽 820px（左菜单 200 + iframe 620），
+  // 手机上会被整体缩小到约 0.48 倍，此时「可视区」在 CSS 像素里比 100% 高得多，
+  // 于是 article 只占上半屏、下面一大片空白。
+  // 这里在「页面确实被缩小」时，改用 visualViewport 的高度来定 article 的高度。
+  function initEducationShell() {
+    if (document.getElementById('zy-aita-shell-style')) return;
+    const style = document.createElement('style');
+    style.id = 'zy-aita-shell-style';
+    style.textContent = `
+.layoutContent > article {
+  height: calc(var(--zy-aita-vh, 100%) - 60px) !important;
+  min-height: 0 !important;
+}
+.layoutContent > article > .el-aside { height: 100% !important; }
+.mainView,
+.mainViewContainer { height: 100% !important; min-height: 0 !important; }
+#inlineFrameExample { display: block !important; height: 100% !important; }`;
+    (document.head || document.documentElement).appendChild(style);
+
+    const sync = () => {
+      const vv = window.visualViewport;
+      // 只有被整体缩小时才接管；正常 1:1 显示保持站点原样
+      const zoomed = !!vv && vv.scale < 0.99;
+      document.documentElement.style.setProperty(
+        '--zy-aita-vh',
+        zoomed ? `${Math.round(vv.height)}px` : ''
+      );
+    };
+    sync();
+    window.visualViewport?.addEventListener('resize', sync);
+    window.addEventListener('resize', sync);
+  }
+
+  if (/^\/education\//.test(location.pathname)) {
+    initEducationShell();
+    return;
+  }
+
+  /* ============ 0. 学习空间：最近学习的「查看更多」改为全部课程 ============ */
+
+  // 学习空间首页的「我的课程」卡片有两个 tab：最近学习 / 全部课程，右上角共用一个「查看更多」。
+  // 站点原本按当前 tab 决定去哪：
+  //   最近学习 -> /personal/#/myStudy/learnRecord?hideHead=true （又是一个最近的课程列表，冗余）
+  //   全部课程 -> /education/?tenant_code=… #/home?menu_code=C-xswdkc,-1 （我的课程列表）
+  // 但最近学习的课程在卡片上已经能直接看到，所以「查看更多」统一去全部课程列表。
+
+  function educationCoursesUrl() {
+    const cfg = window.CONFIG || {};
+    const domain = cfg.EDUCATION_DOMAIN || 'aita.yanhekt.cn/education';
+    let tenant = cfg.TENANT_ID;
+    if (!tenant) {
+      try {
+        tenant = localStorage.getItem('tenant_id');
+      } catch (e) {
+        tenant = null;
+      }
+    }
+    if (!tenant) {
+      const m = location.search.match(/[?&]tenant_code=(\d+)/);
+      tenant = m ? m[1] : '';
+    }
+    const query = tenant ? `?tenant_code=${encodeURIComponent(tenant)}` : '';
+    return `${location.protocol}//${domain}/${query}#/home?menu_code=C-xswdkc,-1`;
+  }
+
+  let moreCourseGuardAt = 0;
+
+  function onSeeMoreCourseClick(event) {
+    const more = event.target instanceof Element ? event.target.closest('.more-course') : null;
+    if (!more) return;
+
+    // 只在「最近学习」tab 上改写；「全部课程」保持站点原行为
+    const wrap = more.closest('.my-course-wrapper');
+    const active = wrap && wrap.querySelector('.el-tabs__item.is-active');
+    if (!active || active.textContent.trim() !== '最近学习') return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    const now = Date.now();
+    if (now - moreCourseGuardAt < 1000) return;
+    moreCourseGuardAt = now;
+
+    window.open(educationCoursesUrl(), '_blank');
+  }
+
+  function initWorkbench() {
+    document.addEventListener('click', onSeeMoreCourseClick, true);
+  }
+
+  if (/^\/workbenchAi/.test(location.pathname)) {
+    initWorkbench();
+    return;
+  }
 
   /* ===================== 0. 登录页：自动选校 + 登录 ===================== */
 
