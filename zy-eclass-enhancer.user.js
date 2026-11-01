@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         新乐学优化：待办显示课程名 · 隐藏课程 · 修正返回链接 · 移动端按钮
 // @namespace    https://zy-eclass.bit.edu.cn/
-// @version      1.3.3
-// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题；本地上传后自动刷新个人资源库；课程封面占位图不再显示。
+// @version      1.3.4
+// @description  首页「待办事项」显示所属课程名称；「我的课程」默认隐藏指定关键字的课程（默认：大学物理实验），并在列表顶部提示隐藏数量，可点「显示」临时取消隐藏（仅当前标签页有效，关闭浏览器后自动恢复隐藏）；课程页左上角「返回」改回课程列表（原地址为站外域名）；修复手机竖屏下弹窗底部按钮（交作业「确认」）跑到屏幕外点不到的问题；本地上传后自动刷新个人资源库；课程封面占位图不再显示；窄屏下全屏课件页的章节侧边栏收进抽屉，课件独占整屏宽度。
 // @match        https://zy-eclass.bit.edu.cn/*
 // @run-at       document-start
 // @grant        none
@@ -52,6 +52,13 @@
       // 首页右侧「最近访问」卡片里的封面也一起去掉
       hideOnDashboard: true,
     },
+    // 全屏课件页（从「章节」里点开的课件）：站点的章节侧边栏会把课件挤没，
+    // 窄屏下改成抽屉，抽屉里仍可切换课件
+    fullscreen: {
+      enabled: true,
+      // 可视宽度不超过该值时启用（手机/窄屏）
+      maxWidth: 820,
+    },
   };
   /* =================================================================== */
 
@@ -82,8 +89,102 @@ ${
 }
 `;
 
+  // 全屏课件页：站点把章节侧边栏做成 .activity-area 的表格列（min-width: 221px），
+  // 课件区宽度还写死成 100vw - 261px。手机上 390px 的视口里课件只剩 129px 宽，
+  // 连同侧边栏一起把课件挤没了。窄屏下改成：侧边栏收进抽屉，课件独占整屏。
+  // 这些规则都挂在 html.zy-fs-mobile 上，宽屏（桌面）完全不受影响。
+  const FULLSCREEN_CSS = !CONFIG.fullscreen.enabled
+    ? ''
+    : `
+/* body 有 min-width: 1080px，不解除的话整页仍按 1080 排版，课件要横向拖动才看得全 */
+html.zy-fs-mobile body.fullscreen-activity { min-width: 0 !important; }
+html.zy-fs-mobile .fullscreen-activity .activity-area {
+  display: flex !important;
+  flex-direction: column;
+  width: 100% !important;
+  /* 原来这 844px 是侧边栏的 height:100vh 撑出来的，侧边栏变成浮层后要自己撑 */
+  height: 100vh !important;
+}
+html.zy-fs-mobile .fullscreen-activity .activity-area .fullscreen-right {
+  flex: 1 1 0;
+  width: auto !important;
+  min-height: 0;
+}
+html.zy-fs-mobile .fullscreen-activity .activity-area .activity-content-box {
+  width: auto !important;
+  /* 站点按「100vh - 84px」给它定高，那个 84 是桌面页头的高度；这里让内容自己决定，
+     由外层 .fullscreen-right 统一滚动。 */
+  height: auto !important;
+}
+/* 站点按 1000px 排课件正文，手机上会横向溢出 */
+html.zy-fs-mobile .fullscreen-activity .activity-area .activity-content-box .activity-content-bd {
+  min-width: 0 !important;
+}
+html.zy-fs-mobile .fullscreen-activity .activity-area .activity-content-box img {
+  max-width: 100% !important;
+  height: auto !important;
+}
+html.zy-fs-mobile .zy-fs-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-bottom: 1px solid #e8eaec;
+  background-color: #fff;
+}
+html.zy-fs-mobile .zy-fs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid #dcdfe6;
+  border-radius: 6px;
+  background-color: #fff;
+  color: #232429;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+html.zy-fs-mobile .zy-fs-btn:active { background-color: #f2f3f5; }
+html.zy-fs-mobile .fullscreen-activity .activity-area .module-syllabus-nav {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(84vw, 320px) !important;
+  min-width: 0 !important;
+  height: 100% !important;
+  display: block !important;
+  z-index: 2001;
+  visibility: hidden;
+  transform: translateX(-100%);
+  transition: transform .22s ease, visibility 0s linear .22s;
+  box-shadow: 2px 0 16px rgba(15, 23, 42, .28);
+}
+html.zy-fs-mobile.zy-fs-nav-open .fullscreen-activity .activity-area .module-syllabus-nav {
+  visibility: visible;
+  transform: none;
+  transition: transform .22s ease;
+}
+.zy-fs-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background-color: rgba(15, 23, 42, .38);
+}
+html.zy-fs-nav-open .zy-fs-backdrop { display: block; }
+`;
+
   const CSS = `
 ${COVER_CSS}
+${FULLSCREEN_CSS}
 .zy-course-chip {
   flex: 0 0 auto;
   max-width: 55%;
@@ -571,6 +672,77 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
     }
   }
 
+  /* ===================== 6. 全屏课件页：侧边栏挤掉课件 ===================== */
+
+  // 结构：.activity-area 是 display:table，章节侧边栏（.module-syllabus-nav）
+  // 和课件区（.fullscreen-right）各占一个单元格；课件区里的 .activity-content-box
+  // 宽度写死成 calc(100vw - 261px)。窄屏下把侧边栏抽成抽屉，课件区吃满整屏。
+
+  function fullscreenParts() {
+    const area = document.querySelector('.fullscreen-activity .activity-area');
+    const nav = area && area.querySelector('.module-syllabus-nav');
+    return area && nav ? { area, nav } : null;
+  }
+
+  function buildFullscreenBar(nav) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'zy-fs-btn';
+    back.textContent = '‹ 返回';
+    // 侧边栏顶部原本就有「返回课程」，现在被收进抽屉了，这里代它点一下
+    back.addEventListener('click', () => {
+      const link = nav.querySelector('.return-link a');
+      if (link) link.click();
+      else history.back();
+    });
+
+    const menu = document.createElement('button');
+    menu.type = 'button';
+    menu.className = 'zy-fs-btn';
+    menu.textContent = '☰ 章节';
+    menu.addEventListener('click', () => {
+      const root = document.documentElement;
+      setClass(root, 'zy-fs-nav-open', !root.classList.contains('zy-fs-nav-open'));
+    });
+
+    const bar = document.createElement('div');
+    bar.className = 'zy-fs-bar';
+    bar.appendChild(back);
+    bar.appendChild(menu);
+    return bar;
+  }
+
+  function enhanceFullscreenReader() {
+    const root = document.documentElement;
+    const parts = fullscreenParts();
+    const narrow = window.matchMedia(`(max-width: ${CONFIG.fullscreen.maxWidth}px)`).matches;
+    const active = CONFIG.fullscreen.enabled && !!parts && narrow;
+    setClass(root, 'zy-fs-mobile', active);
+    if (!active) {
+      setClass(root, 'zy-fs-nav-open', false);
+      document.querySelectorAll('.zy-fs-bar, .zy-fs-backdrop').forEach((node) => node.remove());
+      return;
+    }
+
+    const { area, nav } = parts;
+    if (!area.querySelector('.zy-fs-bar')) {
+      area.insertBefore(buildFullscreenBar(nav), area.firstChild);
+    }
+    if (!document.querySelector('.zy-fs-backdrop') && document.body) {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'zy-fs-backdrop';
+      backdrop.addEventListener('click', () => setClass(root, 'zy-fs-nav-open', false));
+      document.body.appendChild(backdrop);
+    }
+    // 选中某个课件后收起抽屉（站点随后会重载路由）
+    if (!nav.hasAttribute('data-zy-fs-bound')) {
+      nav.setAttribute('data-zy-fs-bound', '1');
+      nav.addEventListener('click', (event) => {
+        if (event.target.closest('a, li')) setClass(root, 'zy-fs-nav-open', false);
+      });
+    }
+  }
+
   /* ============================== 调度 ============================== */
 
   function applyAll() {
@@ -608,6 +780,13 @@ ${TODO_CARD_SEL} .todo-title.zy-has-course.zy-has-type .activity-type {
         enhanceResourceLibrary();
       } catch (e) {
         console.error('[zy-eclass-enhancer] 个人资源库处理失败:', e);
+      }
+    }
+    if (CONFIG.fullscreen.enabled) {
+      try {
+        enhanceFullscreenReader();
+      } catch (e) {
+        console.error('[zy-eclass-enhancer] 全屏课件页处理失败:', e);
       }
     }
   }
