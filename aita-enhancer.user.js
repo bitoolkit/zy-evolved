@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 · 自动点击登录
+// @name         延河课堂 录播课堂优化：修复移动端课程名 · 隐藏大物实验 · 自动点击登录 · 顶栏按钮去重
 // @namespace    aita-yanhekt-enhancer
-// @version      1.4.0
-// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录；学习空间「最近学习 · 查看更多」直接打开全部课程；修复手机端课程列表只占半屏；去掉侧边栏无用的「锁」并把折叠按钮做成整条底栏。
+// @version      1.5.0
+// @description  「我的课程」隐藏「大学物理实验」系列课程（可在页面上一键临时显示）；修复手机上课程名称被挤成 0 宽、完全看不见的问题；隐藏无信息量的课程封面与容易误触的「退选课程」按钮；登录页自动选择「北京理工大学」并点击登录；学习空间「最近学习 · 查看更多」直接打开全部课程；修复手机端课程列表只占半屏；去掉侧边栏无用的「锁」并把折叠按钮做成整条底栏；顶部导航（portal 与学习空间两处）只留「学习空间 / 新乐学 / 新樂學」三个入口，首页改为点左上角 logo。
 // @match        https://aita.yanhekt.cn/*
 // @run-at       document-idle
 // @grant        none
@@ -39,6 +39,18 @@
     dropCourse: {
       enabled: true,
     },
+    // 顶部导航：只留「学习空间 / 新乐学 / 新樂學」，首页交给左上角 logo
+    nav: {
+      enabled: true,
+      // 只留这几个入口（重命名之后的标题），其余一律收掉
+      keep: ['学习空间', '新乐学', '新樂學'],
+      // 站点后台原文 -> 想显示的文字
+      rename: { '教学管理（新乐学）': '新乐学', '首页': '新樂學' },
+      // 改造过的入口点开去哪（站点把「首页」指向 /portal，这里换成 zy-cdc 新前端）
+      repoint: { '新樂學': 'https://zy-cdc.bit.edu.cn/' },
+      // 点左上角 logo 回首页
+      logoHome: true,
+    },
     // 登录页：自动选择学校并点击登录，省掉每次两道手工操作
     autoLogin: {
       enabled: true,
@@ -52,6 +64,76 @@
       guardMs: 10 * 1000,
     },
   };
+
+  /* ============ 顶部导航：只留 学习空间 / 新乐学 / 新樂學，首页交给 logo ============ */
+
+  // 两套顶栏，规则一样、DOM 不一样：
+  //   /portal/*       .nav-container > .header-btn：纯 div，地址在 Vue 的 onClick 里
+  //                   算好再 window.open（DOM 没 href），标题是 Vue 的文本节点
+  //   /workbenchAi?…  .first-menu > a.menu-left：真链接，改 href 就行
+  // 站点两处都把「教学空间」「学习空间」配到 /workbenchAi；这里只留「学习空间」一个，
+  // 腾出来的「首页」按钮改造成 zy-cdc 的入口（首页改成点左上角 logo）。
+  const NAV_ITEM = '.nav-container .header-btn, a.menu-left, .el-dropdown-menu__item';
+  const NAV_TAG = 'data-zy-aita-nav';
+  const NAV_LOGO = '.header-top .logo, .header-title, img[alt="logo"]';
+
+  // 标题可能是直接文本节点，也可能包在 ul/span 里（「更多」下拉项）
+  function navText(el) {
+    for (const h of [el, ...el.querySelectorAll('ul, span')]) {
+      const n = [...h.childNodes].find((c) => c.nodeType === 3 && c.textContent.trim());
+      if (n) return n;
+    }
+    return null;
+  }
+
+  function applyNav() {
+    const cfg = CONFIG.nav;
+    for (const el of document.querySelectorAll(NAV_ITEM)) {
+      const text = navText(el);
+      if (!text) continue;
+      const label = text.textContent.trim();
+      if (cfg.rename[label]) text.textContent = cfg.rename[label];
+      // 改名之后再查：repoint 针对的是改完之后的标题
+      const url = cfg.repoint[text.textContent.trim()];
+      if (url) {
+        el.setAttribute(NAV_TAG, url);
+        el.title = url;
+        if (el.tagName === 'A') el.href = url; // 学习空间那套顶栏是真链接
+      }
+      el.style.display = cfg.keep.includes(text.textContent.trim()) ? '' : 'none';
+    }
+  }
+
+  // 改造过的入口要挡掉站点自带的跳转；左上角 logo 回首页（站点自己没绑）
+  function onNavClick(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const hit = target.closest(`[${NAV_TAG}]`);
+    if (hit) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      window.open(hit.getAttribute(NAV_TAG), '_blank');
+    } else if (CONFIG.nav.logoHome && target.closest(NAV_LOGO)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (location.pathname === '/portal/' && /^#\/?$/.test(location.hash)) window.scrollTo(0, 0);
+      else location.href = `${location.origin}/portal/#/`;
+    }
+  }
+
+  function initNav() {
+    if (!CONFIG.nav.enabled) return;
+
+    // logo 现在能点了，鼠标移上去要变手型（站点自己没设）
+    const style = document.createElement('style');
+    style.textContent = `${NAV_LOGO} { cursor: pointer !important; }`;
+    document.head.appendChild(style);
+
+    document.addEventListener('click', onNavClick, true);
+    // 滚动时站点会整个重建 header，重建后标题和隐藏都会还原，每轮补一遍
+    new MutationObserver(applyNav).observe(document.documentElement, { childList: true, subtree: true });
+    applyNav();
+  }
 
   /* ============ 0. 教育外壳：手机上右侧内容区铺满可视高度 ============ */
 
@@ -141,9 +223,9 @@
   //   全部课程 -> /education/?tenant_code=… #/home?menu_code=C-xswdkc,-1 （我的课程列表）
   // 但最近学习的课程在卡片上已经能直接看到，所以「查看更多」统一去全部课程列表。
 
-  function educationCoursesUrl() {
+  // 站点把租户 id 写在 window.CONFIG 里，未加载完时退到 localStorage / URL 上
+  function tenantId() {
     const cfg = window.CONFIG || {};
-    const domain = cfg.EDUCATION_DOMAIN || 'aita.yanhekt.cn/education';
     let tenant = cfg.TENANT_ID;
     if (!tenant) {
       try {
@@ -156,6 +238,13 @@
       const m = location.search.match(/[?&]tenant_code=(\d+)/);
       tenant = m ? m[1] : '';
     }
+    return tenant || '';
+  }
+
+  function educationCoursesUrl() {
+    const cfg = window.CONFIG || {};
+    const domain = cfg.EDUCATION_DOMAIN || 'aita.yanhekt.cn/education';
+    const tenant = tenantId();
     const query = tenant ? `?tenant_code=${encodeURIComponent(tenant)}` : '';
     return `${location.protocol}//${domain}/${query}#/home?menu_code=C-xswdkc,-1`;
   }
@@ -188,6 +277,7 @@
 
   if (/^\/workbenchAi/.test(location.pathname)) {
     initWorkbench();
+    initNav();
     return;
   }
 
@@ -657,6 +747,7 @@ ${COVER_CSS}
   window.addEventListener('resize', scheduleApply);
   window.addEventListener('load', scheduleApply);
 
+  initNav();
   applyAll();
   setTimeout(applyAll, 300);
   setTimeout(applyAll, 1000);
